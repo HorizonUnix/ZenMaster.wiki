@@ -1,0 +1,1 @@
+[PyPI](https://pypi.org/project/zenmaster/) · [Report an issue](https://github.com/HorizonUnix/ZenMaster/issues) · [Releases](https://github.com/HorizonUnix/ZenMaster/releases) · By HorizonUnix under GPL-3.0
