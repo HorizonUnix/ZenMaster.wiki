@@ -131,7 +131,3 @@ ZenMaster merges three implementations. When changing data tables, cross-check a
 - `pip install "zenmaster[dev]"` then `pytest`. Tests cover apply parsing, the runner tables, detection on all three platforms, each backend's mailbox logic, PM-table metadata, and the update check.
 - The data tables can be validated by diffing against the reference projects.
 - The one thing the test suite can't cover is a real SMU round-trip. Validate that on real AMD hardware and confirm the SMU returns `0x01` (OK) for each applied argument.
-
-### Style
-
-Pragmatic, human-written Python: no docstring walls, no redundant comments, no AI verbosity. Names explain themselves. Standard library only, zero mandatory third-party dependencies. Python 3.10+ (`match` statements are used for model dispatch).
