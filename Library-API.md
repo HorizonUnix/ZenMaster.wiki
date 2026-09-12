@@ -1,73 +1,166 @@
 # Library API
 
-ZenMaster is built to be embedded: in tuning utilities, dashboards, daemons, automation. The package ships type hints (`py.typed`), has zero mandatory dependencies, and behaves the same on Linux, Windows, and macOS. Non-Python apps can also drive the CLI with `--json` (see [[CLI Usage]]).
+The `zenmaster` Python package provides programmatic interfaces for AMD SMU mailbox communication, power management telemetry decoding, System Management Network (SMN) access, and CPU identification. The package ships type definitions (`py.typed`), requires no third-party dependencies, and exposes identical APIs across Linux, Windows, and macOS. Non-Python processes can interface with the runtime via `zenmaster --json` (see [[CLI Usage]]).
 
 ```python
 import zenmaster
 print(zenmaster.__version__)
 ```
 
-## Top-level exports
+---
 
-```python
-from zenmaster import (
-    detect, resolve, CpuInfo,     # CPU detection
-    apply, ApplyResult,           # high-level preset application
-    runner,                       # opcode tables / arg lookup (no root)
-    smu, SmuStatus,               # low-level SMU access + status codes
-    table, read_sensors, PmSensors,   # PM table decode
-    read_pm_sensors,              # read + decode the PM table in one call
-    init, close, ensure_backend, active_backend,  # backend lifecycle
-    is_available, module_status, ModuleStatus,    # driver/module status
-    module_version, module_version_ok, driver_name,
-    unavailable_reason,           # ready "why can't I apply" message
-    secure_boot_enabled,          # Linux Secure Boot state (False elsewhere)
-    pm_table_supported,           # does this family have a PM table
-    send_mp1, send_rsmu, query_mp1, query_rsmu,   # raw mailbox access
-    read_pm_table, read_pm_table_version, read_pm_table_full,
-    send_arg,                     # apply one encoded value to every mailbox
-    check_update,                 # PyPI update check
-    ZenMasterError,               # exception base
-    BackendUnavailable, SMUNotInitialized, UnsupportedCPU,
-)
+## Module Layout and Compatibility
+
+ZenMaster organizes functionality across modular subpackages while maintaining backward-compatible aliases:
+
+```
+zenmaster/
+├── __init__.py        # Root namespace exports, backward compatibility aliases
+├── apply.py           # Command parsing, Curve Optimizer bitfields, SMU dispatch
+├── cli.py             # CLI parser, --info, --sensors, --table formatters
+├── errors.py          # Typed exception class hierarchy
+├── hardware.py        # CPU detection, 44-family CPUID decoding, resolve()
+├── mailbox.py         # MP1, RSMU, HSMP register definitions, polling loops
+├── pmtable.py         # PM_TABLE_CMDS, 86 TABLE_SIZES definitions
+├── runner.py          # 10 socket mappings, opcode tables, query flags
+├── sensors.py         # PM table parser, PmSensors, CoreSensors (replaces table.py)
+├── smu.py             # Public SMU interface, backend dispatch, get_ccd_count
+├── update.py          # PyPI version verification
+├── linux.py           # Linux backend (PCI root complex, ryzen_smu, /run/lock mutex)
+├── windows.py         # Windows backend (PawnIO driver, Global\Access_PCI mutex)
+├── macos.py           # macOS backend dispatch
+├── iokit.py           # IOKit ctypes interface (replaces iokitcore.py)
+├── iopci.py           # IOPCIBridge kext-free diagnostics client
+└── directhw.py        # DirectHW.kext user client interface
 ```
 
-Everything above is also reachable on its submodule (`smu.module_status()`, `table.read_sensors()`, …). The top-level names exist so apps never have to import from the platform-specific `zenmaster.linux` / `zenmaster.windows` / `zenmaster.macos` themselves; `smu.py` already does that dispatch for you.
+### Compatibility Aliases
+- `zenmaster.sensors`: Telemetry decoders and sensor dataclasses. Aliased as `zenmaster.table = zenmaster.sensors` and registered in `sys.modules["zenmaster.table"]`.
+- `zenmaster.iokit`: macOS IOKit framework bindings. Aliased as `zenmaster.iokitcore = zenmaster.iokit` and registered in `sys.modules["zenmaster.iokitcore"]`.
+- `zenmaster.iopci`: Kext-free Apple IOPCIBridge diagnostics client.
 
 ---
 
-## CPU detection: no privileges needed
+## Top-Level Exports
+
+The root `zenmaster` module exports 53 symbols via `__all__`:
+
+```python
+from zenmaster import (
+    # Hardware & Detection
+    CpuInfo, detect, resolve,
+    # Tuning Execution
+    apply, ApplyResult,
+    # Core Submodules
+    runner, smu, sensors, table, iokit, iokitcore,
+    # Sensors & Telemetry
+    SmuStatus, PmSensors, read_sensors, read_pm_sensors,
+    CoreSensors, read_core_sensors, read_pm_core_sensors,
+    # Driver & Module Status
+    ModuleStatus, module_status, module_version, module_version_ok,
+    secure_boot_enabled, is_available, init, close, ensure_backend,
+    send_arg, unavailable_reason, driver_name, active_backend,
+    # SMU Mailbox Primitives
+    pm_table_supported, send_mp1, send_rsmu, send_hsmp,
+    query_mp1, query_rsmu, query_hsmp,
+    read_pm_table, read_pm_table_version, read_pm_table_full,
+    get_bios_if_ver, get_smu_version, format_smu_version,
+    # Direct SMN & Fuse Detection
+    read_smn, write_smn, get_ccd_count,
+    # Maintenance & Versioning
+    check_update, __version__,
+    # Typed Exceptions
+    ZenMasterError, BackendUnavailable, SMUNotInitialized, UnsupportedCPU,
+)
+```
+
+---
+
+## Exception Hierarchy
+
+All custom exceptions inherit from `ZenMasterError`, which subclasses `RuntimeError`:
+
+```
+ZenMasterError (RuntimeError)
+├── BackendUnavailable     # Hardware access mechanism inaccessible or unprivileged
+├── SMUNotInitialized      # Mailbox or SMN primitive invoked before smu.init()
+└── UnsupportedCPU         # CPU family lacks opcode tables or is non-AMD
+```
+
+### Exception Definitions
+
+```python
+class ZenMasterError(RuntimeError):
+    """Base exception for all ZenMaster runtime errors."""
+
+class BackendUnavailable(ZenMasterError):
+    """Raised when hardware access drivers or PCI config nodes are unavailable.
+    Appends the wiki installation documentation URL to the error message."""
+    _INSTALL_DOCS = "https://github.com/HorizonUnix/ZenMaster/wiki/Installation"
+
+class SMUNotInitialized(ZenMasterError):
+    """Raised when calling mailbox or SMN routines prior to smu.init()."""
+
+class UnsupportedCPU(ZenMasterError):
+    """Raised when the processor is not an AMD CPU or lacks command definitions."""
+```
+
+Usage pattern:
+
+```python
+from zenmaster import smu, BackendUnavailable, UnsupportedCPU, ZenMasterError
+
+try:
+    backend = smu.init()
+except BackendUnavailable as exc:
+    print(f"Driver unavailable: {exc}")
+except UnsupportedCPU as exc:
+    print(f"Processor unsupported: {exc}")
+except ZenMasterError as exc:
+    print(f"Runtime failure: {exc}")
+```
+
+---
+
+## CPU Detection
+
+Hardware detection queries CPUID registers and system files without requiring elevated privileges.
 
 ```python
 from zenmaster import detect
 
 info = detect()
-info.name              # "AMD Ryzen 7 7840U"
-info.family            # "PhoenixPoint"   (codename used everywhere else)
-info.arch              # "Zen 3 - Zen 4"
-info.type              # "Amd_Apu" | "Amd_Desktop_Cpu" | "Intel" | "Unknown"
-info.cpu_family_int    # 25
-info.cpu_model_int     # 116
-info.cpu_stepping_int  # 1
+print(info.name)              # "AMD Ryzen 9 7950X 16-Core Processor"
+print(info.family)            # "Raphael"
+print(info.arch)              # "Zen 3 - Zen 4"
+print(info.type)              # "Amd_Desktop_Cpu"
+print(info.cpu_family_int)    # 25
+print(info.cpu_model_int)     # 97
+print(info.cpu_stepping_int)  # 2
 ```
 
-`detect()` reads `/proc/cpuinfo` on Linux, `PROCESSOR_IDENTIFIER` on Windows, and `sysctlbyname` on macOS. It never needs root, and its result is cached for the life of the process, so calling it a second time doesn't re-parse anything. `info.family` is the codename you pass to every other call.
+Platform detection paths:
+- **Linux**: Parses `model name`, `cpu family`, `model`, and `stepping` from `/proc/cpuinfo`.
+- **Windows**: Reads `PROCESSOR_IDENTIFIER` and queries `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`.
+- **macOS**: Queries `machdep.cpu.brand_string`, `machdep.cpu.family`, `machdep.cpu.model`, and `machdep.cpu.stepping` via `sysctlbyname`.
 
-### Resolving from your own values
+Results from `detect()` are cached for process lifetime.
 
-If your app already has the CPU name and the family/model/stepping integers from somewhere else, say a config file or a "what if this were a different chip" override, skip `detect()` and feed them in directly:
+### Manual Resolution
+
+To evaluate a specific CPUID configuration without probing local hardware, call `resolve()`:
 
 ```python
 from zenmaster import resolve
 
-info = resolve("AMD Ryzen 9 7950X", 25, 97)   # name, cpu_family, cpu_model
-info.family   # "Raphael"
-info.type     # "Amd_Desktop_Cpu"
+info = resolve("AMD Ryzen 7 7840U", 25, 116, 1)
+print(info.family)  # "PhoenixPoint"
+print(info.type)    # "Amd_Apu"
 ```
 
-`resolve(name, cpu_family_int, cpu_model_int, cpu_stepping_int=0) -> CpuInfo` runs the same codename/type logic as `detect()` but on whatever you pass it, and unlike `detect()`, it's never cached; every call recomputes from its arguments, since it exists for exactly the case where you don't want the live-detected chip. Keep in mind that only `info.family` from a real `detect()` call should ever be handed to an SMU-writing function like `send_arg` or `apply`; feeding a made-up family into those sends real opcodes for that family to whatever hardware is actually attached. Use `resolve()` for display and preset-matching, not for deciding what to write.
+`resolve(name: str, cpu_family_int: int, cpu_model_int: int, cpu_stepping_int: int = 0) -> CpuInfo` recalculates architecture and codename parameters on every call without caching.
 
-`CpuInfo` is a `dataclass`:
+### `CpuInfo` Structure
 
 ```python
 @dataclass
@@ -75,7 +168,7 @@ class CpuInfo:
     name: str
     arch: str
     family: str
-    type: str
+    type: str              # "Amd_Desktop_Cpu" | "Amd_Apu" | "Intel" | "Unknown"
     cpu_family_int: int
     cpu_model_int: int
     cpu_stepping_int: int = 0
@@ -83,90 +176,85 @@ class CpuInfo:
 
 ---
 
-## Looking up what a CPU supports: no privileges needed
+## Runner Module Inspection
 
-The `runner` module is pure data: socket maps and opcode tables. None of it touches hardware, so it works without root and on any machine, including one you don't own.
+The `zenmaster.runner` module contains static socket command tables and opcode definitions. It performs no hardware transactions and runs without elevation.
 
 ```python
 from zenmaster import runner
 
-runner.get_socket("Renoir")              # "FP6_AM4"
-runner.get_supported_args("Renoir")      # ['stapm-limit', 'fast-limit', ...]
-runner.all_known_args()                  # frozenset of every arg across all families
-runner.is_flag_arg("enable-oc")          # True  (takes no value)
-runner.is_flag_arg("stapm-limit")        # False (takes a value)
-runner.is_supported("Renoir")            # True if the family has any opcode table at all
+socket_name = runner.get_socket("Raphael")             # "AM5_V1"
+args = runner.get_supported_args("Raphael")            # ['vrm-current', 'vrmmax-current', ...]
+is_supported = runner.is_supported("Raphael")          # True
+is_flag = runner.is_flag_arg("enable-oc")              # True
+is_hsmp = runner.is_hsmp("Medusa1")                    # True
 
-# Every (is_mp1, opcode) pair an arg maps to on a family
-runner.lookup("Renoir", "stapm-limit")   # [(True, 0x14), (False, 0x31)]
+# Retrieve list of (is_mp1, opcode) tuples
+commands = runner.lookup("Raphael", "fast-limit")      # [(True, 0x25)]
 ```
 
-`is_mp1=True` means the MP1 mailbox, `False` means RSMU. An argument can map to several pairs; `apply()` tries each.
+`is_mp1=True` targets the MP1 mailbox. `is_mp1=False` targets the RSMU mailbox. If `runner.is_hsmp(family)` evaluates to `True`, operations target the HSMP mailbox.
 
 ---
 
-## Initializing the SMU: needs root/admin
+## Backend Lifecycle and Status
+
+Interacting with SMU mailboxes, SMN registers, and PM tables requires root or administrative privileges.
+
+### Backend Lifecycle
 
 ```python
-from zenmaster import smu, BackendUnavailable
+from zenmaster import smu
 
-try:
-    backend = smu.init()      # "ryzen_smu" | "pci" (Linux), "pawnio" (Windows), "directhw" | "iopci" (macOS)
-except BackendUnavailable as e:
-    # no driver, not root, Secure Boot, kext missing: the message says which
-    print(e)
-    raise SystemExit(1)
+# Idempotent initialization. Returns active backend string.
+# Raises BackendUnavailable on failure.
+backend = smu.init()
 
-smu.active_backend()          # the active backend string, or None
-```
+# Check active backend name without raising exceptions
+current = smu.active_backend()    # "pci", "ryzen_smu", "pawnio", "directhw", "iopci", or None
 
-`smu.init()` is idempotent; calling it again just returns the same backend without re-initializing. It raises `BackendUnavailable` (a `ZenMasterError`, which subclasses `RuntimeError`) on failure, with a message describing exactly what's missing. How each platform picks its backend, and why, is covered in full on [[How ZenMaster Talks to the SMU]].
+# Non-throwing initialization helper
+available_backend = smu.ensure_backend()  # Returns backend string or None
 
-When you're done, `smu.close()` releases whatever `init()` acquired (the Windows PawnIO handle, macOS's DirectHW/IOKit connection, the Linux file descriptor) and clears the cached state, so a later `init()` starts fresh:
+# Query failure reason if initialization fails
+reason = smu.unavailable_reason()  # None if ready, or formatted string
 
-```python
+# Release device handles and file descriptors
 smu.close()
 ```
 
-This matters for anything long-running that wants to drop access and reacquire it later rather than holding the handle for its whole lifetime; nothing calls it for you automatically.
-
-### Readiness without exceptions
-
-If you'd rather not catch exceptions, the facade gives you the same answers as plain values:
+### Driver and Module Status
 
 ```python
 from zenmaster import smu
 
-smu.ensure_backend()       # init(), but returns the backend str, or None; never raises
-smu.is_available()         # is the driver present at all?
-smu.unavailable_reason()   # None if usable, else a ready-to-show message (defers to init())
+status = smu.module_status()
+print(status.ok)           # True if driver is present and meets version requirements
+print(status.version)      # Driver version string (e.g. "0.1.7")
+print(status.min_version)  # Minimum version requirement ("0.1.7" on Linux ryzen_smu)
+print(status.reason)       # None, or "not_loaded", "not_installed", "too_old", etc.
+
+driver = smu.driver_name()               # "PCI direct access", "ryzen_smu", "PawnIO", etc.
+version_ok = smu.module_version_ok()     # True if driver meets version threshold
+sb_active = smu.secure_boot_enabled()    # Linux Secure Boot state (False on Windows/macOS)
 ```
 
-`unavailable_reason()` is the one-call "why can't I apply?": it returns `None` when the SMU is usable, otherwise the exact message `init()` would have raised.
-
-### Driver / module status
+`ModuleStatus` definition:
 
 ```python
-from zenmaster import smu
-
-st = smu.module_status()   # ModuleStatus
-st.ok           # True if the driver is present and new enough
-st.version      # a version string, or "unknown"
-st.min_version  # "0.1.7" on Linux, "" where there's no minimum (PawnIO, DirectHW)
-st.reason       # None when ok; else one of the strings below
-
-smu.driver_name()       # "ryzen_smu" (Linux) | "PawnIO" (Windows) | "DirectHW"/"IOKit PCI" (macOS)
-smu.module_version()    # the driver version string
-smu.secure_boot_enabled()   # Linux SB state; always False on Windows/macOS
+@dataclass
+class ModuleStatus:
+    ok: bool
+    version: str
+    min_version: str
+    reason: str | None
 ```
-
-`ModuleStatus` is a `dataclass`; the same data powers the CLI's `Driver:` line under `--info`. `reason` distinguishes several states that used to collapse into one on Linux: `"not_installed"` (no `ryzen_smu` anywhere), `"unsigned"` (present but not signed for Secure Boot), `"not_loaded"` (installed and signed, just not loaded right now), `"too_old"` (loaded but below the minimum version), and `"unknown"` (loaded but its version couldn't be read).
 
 ---
 
-## Applying a preset: the high-level path
+## Applying Tuning Presets
 
-`apply()` is the same translation layer the CLI uses: parse a preset string, look up opcodes, send to the SMU, collect a result per attempt.
+The `apply()` function accepts CLI-formatted parameter strings, resolves argument scaling and bitfields, and issues SMU commands.
 
 ```python
 from zenmaster import apply, detect, smu
@@ -174,17 +262,17 @@ from zenmaster import apply, detect, smu
 info = detect()
 smu.init()
 
-results, rejected = apply("--stapm-limit=15000 --tctl-temp=90", info.family)
+preset = "--fast-limit=35000 --slow-limit=28000 --tctl-temp=85"
+results, rejected = apply(preset, info.family)
 
 for r in results:
     if r["error"]:
-        print(r["arg"], "->", r["error"])
+        print(f"Error on {r['arg']}: {r['error']}")
     else:
-        print(r["arg"], r["mailbox"], hex(r["opcode"]),
-              "->", smu.status_name(r["status"]))
+        print(f"{r['arg']} via {r['mailbox']} (0x{r['opcode']:02X}): {smu.status_name(r['status'])}")
 
 if rejected:
-    print("at least one argument was not accepted")
+    print("One or more arguments failed execution.")
 ```
 
 Signature:
@@ -193,141 +281,180 @@ Signature:
 def apply(args_str: str, family: str) -> tuple[list[ApplyResult], bool]
 ```
 
-- `args_str`: a preset string in CLI syntax (`"--name=value --flag ..."`).
-- `family`: `info.family` from a real `detect()` call, not a `resolve()`-derived override (see the note above).
-- Returns `(results, rejected)`. `rejected` is `True` if any argument failed to parse, wasn't supported on this family, or was rejected on every mailbox it maps to.
+- `args_str`: Argument string using CLI syntax (e.g. `"--set-coall=-20 --fast-limit=45000"`).
+- `family`: Detected CPU family codename.
+- Returns `(results, rejected)`. `rejected` is `True` if any parameter failed parsing, was unsupported on the target family, or returned an SMU error.
 
-### `ApplyResult`
-
-Every result is a `TypedDict` with a stable set of keys:
+### `ApplyResult` Structure
 
 ```python
 class ApplyResult(TypedDict):
-    arg: str            # normalized name, e.g. "stapm-limit"
-    value: int          # value sent (after scaling / unsigned wrap)
-    mailbox: str        # "MP1" | "RSMU"  ("" on a parse error)
-    opcode: int         # SMU opcode  (0 on a parse error)
-    status: int         # SmuStatus value
-    error: str | None   # None on success; message on a parse/lookup error
-    returned: int | None  # value read back for get-* queries, else None
+    arg: str            # Normalized parameter name (e.g. "fast-limit")
+    value: int          # Encoded 32-bit payload sent to SMU Arg0
+    mailbox: str        # "MP1", "RSMU", "HSMP", or "" on parse error
+    opcode: int         # Hardware opcode written to SMU
+    status: int         # SmuStatus return code
+    error: str | None   # Description of parse/lookup error, or None on success
+    returned: int | None # Register value returned by get-* queries, else None
 ```
 
-Notes:
-- `error` is `None` on success. Parse/lookup failures (unknown arg, missing value, an unparseable value, unclosed quote) come back as a single result with `error` set and no SMU call made, and `rejected` is `True` for all of these.
-- For `get-*` queries, `returned` holds the read-back value when the query succeeded.
-- Names are normalized to lowercase/hyphen form, so `--STAPM_LIMIT` and `--stapm-limit` produce the same `arg`.
-
-Flag and query examples:
-
-```python
-apply("--enable-oc", info.family)        # flag, no value
-apply("--power-saving", info.family)
-
-results, _ = apply("--get-pbo-scalar", info.family)
-for r in results:
-    if r["returned"] is not None:
-        print(r["arg"], "=", r["returned"])
-```
+### Parameter Encoding Rules in `apply()`
+- **Power limits**: Converted to milliwatts (e.g. `35000` = 35 W).
+- **Temperatures**: Converted to degrees Celsius. Values `>= 1000` are divided by 1000.
+- **PBO Scalar**: On HSMP platforms, values `>= 100` are divided by 10.
+- **APU Skin Temperature**: Gated to verified APU families and multiplied by 256 (fixed-point 8.8).
+- **Curve Optimizer (`--set-coper`)**: Supports `core:val`, `ccd:core:val`, and `ccd:ccx:core:val`. Scaled using 20-bit two's complement (`0x100000 - abs(val)`). On HSMP, maps to APIC ID and 16-bit signed PSM margin.
 
 ---
 
-## Low-level SMU access
+## Low-Level SMU Mailbox Access
 
-When you want to send a specific opcode yourself, skip `apply()` and use `smu` directly. Look up the opcode with `runner.lookup` first.
+Callers can bypass preset parsing and invoke SMU mailbox operations directly.
 
 ```python
-from zenmaster import smu, runner, detect
+from zenmaster import smu, detect, SmuStatus
 
 info = detect()
 smu.init()
 
-# Write: send_mp1 / send_rsmu return an SmuStatus code
-for is_mp1, op in runner.lookup(info.family, "stapm-limit"):
-    rc = smu.send_mp1(info.family, op, 15000) if is_mp1 \
-         else smu.send_rsmu(info.family, op, 15000)
-    print(smu.status_name(rc))
+# Write operation: send_mp1, send_rsmu, send_hsmp
+status = smu.send_mp1(info.family, 0x25, 45000)
+if status == SmuStatus.OK:
+    print("Command accepted.")
 
-# Read: query_mp1 / query_rsmu return (status, [arg0..arg5])
-status, out = smu.query_rsmu(info.family, 0x6D)   # get-pbo-scalar
-if status == smu.SMU_OK:
-    print("scalar =", out[0])
+# Read operation: query_mp1, query_rsmu, query_hsmp
+status, args_out = smu.query_mp1(info.family, 0x02, 1)
+if status == SmuStatus.OK:
+    print(f"SMU raw version word: 0x{args_out[0]:08X}")
 ```
 
 Signatures:
 
 ```python
-smu.send_mp1(family, op, arg0=0)   -> int
-smu.send_rsmu(family, op, arg0=0)  -> int
-smu.query_mp1(family, op, arg0=0)  -> tuple[int, list[int]]
-smu.query_rsmu(family, op, arg0=0) -> tuple[int, list[int]]
+smu.send_mp1(family: str, op: int, arg0: int = 0) -> int
+smu.send_rsmu(family: str, op: int, arg0: int = 0) -> int
+smu.send_hsmp(family: str, op: int, arg0: int = 0) -> int
+
+smu.query_mp1(family: str, op: int, arg0: int = 0) -> tuple[int, list[int]]
+smu.query_rsmu(family: str, op: int, arg0: int = 0) -> tuple[int, list[int]]
+smu.query_hsmp(family: str, op: int, arg0: int = 0) -> tuple[int, list[int]]
 ```
 
-Calling any of these before `smu.init()` raises `SMUNotInitialized`, on every platform, from the same kind of check.
+Calling these primitives before `smu.init()` raises `SMUNotInitialized`.
 
-If you do your own value encoding (Curve Optimizer offsets, say) but want the "try every mailbox this arg maps to" logic, use `send_arg`, the primitive under `apply()`:
+### Hardware Response Codes
 
 ```python
-from zenmaster import smu
+from zenmaster import SmuStatus, smu
 
-# ensure_backend + lookup + per-mailbox send
-for mailbox, opcode, status in smu.send_arg(info.family, "fast-limit", 35000):
-    print(mailbox, hex(opcode), smu.status_name(status))
+SmuStatus.OK               # 0x01: Operation completed successfully
+SmuStatus.FAILED           # 0xFF: Mailbox timeout or communication failure
+SmuStatus.UNKNOWN_CMD      # 0xFE: Opcode not recognized by active SMU firmware
+SmuStatus.REJECTED_PREREQ  # 0xFD: Command rejected (transient state; retried automatically)
+SmuStatus.REJECTED_BUSY    # 0xFC: SMU coprocessor busy
+
+smu.status_name(0x01)      # "OK"
+smu.status_name(0xFD)      # "Rejected (prerequisite)"
 ```
 
-`send_arg(family, name, value) -> list[(mailbox, opcode, status)]` takes an already-encoded integer value (no scaling, no unsigned wrap; that's `apply()`'s job) and returns one tuple per mailbox the arg maps to. It raises `UnsupportedCPU` if `family` has no opcode table at all, and only swallows `OSError`/`struct.error`/`ctypes.ArgumentError` as a hardware rejection; anything else propagates as a real exception instead of looking like the SMU said no.
-
-### Status codes
-
-```python
-from zenmaster import SmuStatus
-from zenmaster import smu
-
-smu.SMU_OK                # SmuStatus.OK == 0x01
-smu.SMU_FAILED            # 0xFF
-smu.SMU_UNKNOWN_CMD       # 0xFE
-smu.SMU_REJECTED_PREREQ   # 0xFD
-smu.SMU_REJECTED_BUSY     # 0xFC
-
-smu.status_name(0x01)     # "OK"
-```
-
-`SmuStatus` is an `IntEnum`, so the `SMU_*` constants compare equal to plain ints and to the enum members.
-
----
-
-## PM table
+### Firmware Version Helpers
 
 ```python
 from zenmaster import smu, detect
+
+info = detect()
+smu.init()
+
+bios_if = smu.get_bios_if_ver(info.family)         # Integer BIOS interface version
+smu_ver_int = smu.get_smu_version(info.family)     # Integer SMU firmware version word
+formatted = smu.format_smu_version(smu_ver_int)    # Formatted string, e.g. "84.79.0"
+```
+
+### `send_arg()` Primitive
+
+```python
+from zenmaster import smu
+
+# Issues value across all mailbox entries associated with an argument name
+results = smu.send_arg("Raphael", "fast-limit", 35000)
+for mailbox_name, opcode, status in results:
+    print(f"{mailbox_name} 0x{opcode:02X} -> {smu.status_name(status)}")
+```
+
+`send_arg(family: str, name: str, value: int) -> list[tuple[str, int, int]]` raises `UnsupportedCPU` if `family` has no registered opcode tables.
+
+---
+
+## Direct SMN and Fuse Primitives
+
+ZenMaster provides direct 32-bit System Management Network (SMN) register access:
+
+```python
+from zenmaster import smu
+
+smu.init()
+
+# Read 32-bit DWORD from SMN space
+val = smu.read_smn(0x0005D218)
+
+# Write 32-bit DWORD to SMN space
+smu.write_smn(0x0005D218, 0x12345678)
+```
+
+### Dynamic CCD Counting
+
+Physical Core Complex Die (CCD) count is extracted directly from SMN fuse registers rather than inferred from core counts:
+
+```python
+from zenmaster import smu
+
+smu.init()
+ccd_count = smu.get_ccd_count()  # Returns active physical CCD count (1..16)
+```
+
+`get_ccd_count(family_int: int = 0, model_int: int = 0) -> int` evaluates SMN registers `0x5D218` and `0x5D21C` (with `+0x40` offset on Family 23 non-Matisse CPUs) using bitfield mask equations:
+```python
+disabled = ((down & 0x3F) << 2) | ((present >> 30) & 0x3)
+enabled = ((present >> 22) & 0xFF) & ~disabled
+count = enabled.bit_count()
+```
+
+---
+
+## Power Management (PM) Table and Telemetry
+
+PM tables contain realtime hardware metrics transferred by the SMU coprocessor into DRAM.
+
+```python
+from zenmaster import smu, detect
+
 info = detect()
 smu.init()
 
 if smu.pm_table_supported(info.family):
-    data, ver = smu.read_pm_table_full(info.family)   # (bytes, int) | None in one call
+    # Retrieve raw binary buffer and version word
+    result = smu.read_pm_table_full(info.family)
+    if result:
+        table_bytes, table_version = result
+        print(f"Version: 0x{table_version:08X}, Size: {len(table_bytes)} bytes")
 ```
 
-`read_pm_table_full` fetches the table and its version word together and is the one to reach for if you want both; `read_pm_table(family)` and `read_pm_table_version(family)` are thin wrappers around it for callers who only need one or the other. Decode the raw bytes yourself, or use the bundled decoder:
+### Package Telemetry (`read_pm_sensors`, `PmSensors`)
 
 ```python
-from zenmaster.table import read_table
-rows = read_table(data, ver)     # list[(label, value, arg_flag)]
+from zenmaster import smu, detect
+
+info = detect()
+sensors = smu.read_pm_sensors(info.family)  # Returns PmSensors or None
+
+if sensors:
+    print(f"Tctl Temp: {sensors.tctl_temp} °C")
+    print(f"Socket Power: {sensors.socket_power} W")
+    print(f"CCLK Busy: {sensors.cclk_busy} MHz")
+    print(f"Fast Limit: {sensors.fast_limit} W")
 ```
 
-This is the decoder behind `--table` (RyzenAdj-style limit/value pairs).
-
-### Named sensors: `read_pm_sensors` / `PmSensors`
-
-For monitoring you usually want named values, not a flat table. `read_pm_sensors` reads *and* decodes in one call (it calls `ensure_backend()` for you):
-
-```python
-from zenmaster import smu
-
-s = smu.read_pm_sensors(info.family)   # PmSensors | None
-if s:
-    print(s.tctl_temp, s.cclk_busy, s.socket_power, s.gfx_clk)
-```
-
-`PmSensors` is a `dataclass`; any field not mapped for your table version is `None` (the same coverage RyzenAdj's `get_*` sensors have):
+`PmSensors` dataclass definition:
 
 ```python
 @dataclass
@@ -340,131 +467,126 @@ class PmSensors:
     gfx_temp: float | None;     mem_clk: float | None
 ```
 
-`smu.read_pm_sensors(family) -> PmSensors | None` returns `None` when the family has no PM table. The same data powers the CLI's `--sensors`. If you already hold the raw bytes, decode them directly with `table.read_sensors(data, ver) -> PmSensors`.
+### Per-Core Telemetry (`read_core_sensors`, `read_pm_core_sensors`, `CoreSensors`)
+
+ZenMaster decodes telemetry per physical core across multi-CCD topologies, filtering out down-fused cores:
+
+```python
+from zenmaster import smu, detect
+
+info = detect()
+cores = smu.read_pm_core_sensors(info.family)  # list[dict[str, float]] | None
+
+if cores:
+    for c in cores:
+        print(f"Core {int(c['core'])}: {c.get('power', 0.0):.2f} W, "
+              f"{c.get('volt', 0.0):.3f} V, {c.get('clk', 0.0):.0f} MHz")
+```
+
+When operating on raw table bytes:
+
+```python
+from zenmaster import sensors
+
+core_list = sensors.read_core_sensors(data=table_bytes, ver=table_version, ccd_count=2)
+for core in core_list:
+    print(core.core, core.power, core.volt, core.temp, core.clk)
+```
+
+`CoreSensors` definition:
+
+```python
+@dataclass
+class CoreSensors(dict[str, float]):
+    core: int
+    power: float | None = None
+    volt: float | None = None
+    temp: float | None = None
+    clk: float | None = None
+    freqeff: float | None = None
+    c0: float | None = None
+    cc1: float | None = None
+    cc6: float | None = None
+```
+
+### Raw Table Decoding (`read_table`)
+
+```python
+from zenmaster.sensors import read_table
+
+# Returns list of (label, value, flag) tuples
+rows = read_table(table_bytes, table_version)
+for label, val, flag in rows:
+    print(f"{label:<25} : {val:.2f}")
+```
 
 ---
 
-## Exceptions
+## Update Verification
 
-```
-ZenMasterError(RuntimeError)
-├── BackendUnavailable     # smu.init() couldn't bring up a backend
-├── SMUNotInitialized      # an SMU call before smu.init()
-└── UnsupportedCPU         # a family with no opcode/socket mapping
-```
-
-All subclass `RuntimeError`, so existing `except RuntimeError` code keeps working; catch as narrowly or broadly as suits you.
+Check whether a newer version is published to PyPI:
 
 ```python
-from zenmaster import smu, BackendUnavailable, ZenMasterError
+import zenmaster
 
+newer_version = zenmaster.check_update()
+if newer_version:
+    print(f"ZenMaster {newer_version} is available on PyPI.")
+```
+
+---
+
+## Practical Examples
+
+### Example 1: Real-Time Multi-Core Telemetry Monitor
+
+```python
+import time
+import sys
+from zenmaster import smu, detect
+
+info = detect()
+if smu.ensure_backend() is None:
+    sys.exit("Hardware backend unavailable. Elevated privileges required.")
+
+if not smu.pm_table_supported(info.family):
+    sys.exit(f"PM table unsupported on {info.family}.")
+
+print(f"Monitoring {info.name} ({info.family})")
 try:
-    smu.init()
-except BackendUnavailable as e:
-    ...   # specific
-except ZenMasterError as e:
-    ...   # any ZenMaster error
+    while True:
+        cores = smu.read_pm_core_sensors(info.family)
+        if cores:
+            print("-" * 65)
+            print(f"{'Core':<6}{'Power (W)':<12}{'Volt (V)':<12}{'Temp (°C)':<12}{'Clock (MHz)':<12}")
+            print("-" * 65)
+            for c in cores:
+                print(f"{int(c['core']):<6}{c.get('power', 0.0):<12.2f}"
+                      f"{c.get('volt', 0.0):<12.3f}{c.get('temp', 0.0):<12.1f}"
+                      f"{c.get('clk', 0.0):<12.0f}")
+        time.sleep(1.0)
+except KeyboardInterrupt:
+    pass
 ```
 
----
-
-## Update check
+### Example 2: Dynamic Power Limit Management
 
 ```python
-import zenmaster
-newer = zenmaster.check_update()    # a version string if one exists, else None
-```
+import sys
+from zenmaster import smu, detect, apply, SmuStatus
 
-It queries PyPI with a short timeout and returns the newer version string, or `None` if you're current or PyPI is unreachable.
-
----
-
-## Examples ported from RyzenAdj
-
-These are the two canonical RyzenAdj `lib`/Python samples, rewritten against ZenMaster. ZenMaster needs no `ctypes`, no `.so`/`.dll` on the path, and no WinRing0 driver copy; `import zenmaster` is the whole setup. Each `read_pm_table` / `read_pm_sensors` call reads the table fresh, so there's no separate refresh step.
-
-### 1. Live PM-table dump
-
-The RyzenAdj `get_table_values` monitor, ported. Reads the raw table once per second and prints every float in a terminal grid:
-
-```python
-import os, sys, time, struct
-import zenmaster
-from zenmaster import smu
-
-info = zenmaster.detect()
-
+info = detect()
 if smu.ensure_backend() is None:
-    sys.exit("ZenMaster could not get initialized (run as root/admin)")
+    sys.exit("Hardware backend unavailable. Elevated privileges required.")
 
-print("pmtable version: {:x}".format(smu.read_pm_table_version(info.family)))
+# Configure PPT limits and Curve Optimizer offset on Core 0
+cmd = "--fast-limit=45000 --slow-limit=35000 --set-coper=0:-20"
+results, rejected = apply(cmd, info.family)
 
-input("Press any key to show all pmtable values...")
+for r in results:
+    status_str = smu.status_name(r["status"]) if r["status"] is not None else "ERROR"
+    print(f"Parameter: {r['arg']:<15} Mailbox: {r['mailbox']:<6} Status: {status_str}")
 
-while True:
-    data = smu.read_pm_table(info.family)
-    if not data:
-        sys.exit("PM table is not available on this platform/family")
-    values = struct.unpack("<{:d}f".format(len(data) // 4), data[: (len(data) // 4) * 4])
-
-    columns, lines = os.get_terminal_size()
-    table_columns = columns // 16          # 16 chars per table entry
-    os.system("cls" if sys.platform == "win32" else "clear")
-    table_rows = 0
-    for index, value in enumerate(values):
-        sys.stdout.write("{:3d}:{:8.2f}\t".format(index, value))
-        if index % table_columns == table_columns - 1:
-            sys.stdout.write("\n")
-            table_rows += 1
-            if table_rows >= lines - 1:
-                sys.stdout.write("{:d} More entries ...".format(len(values) - 1 - index))
-                break
-    if index % table_columns != table_columns - 1:
-        sys.stdout.write("\n")
-    sys.stdout.flush()
-    time.sleep(1)
-```
-
-### 2. Hold a preset against drift
-
-The RyzenAdj `get_fast_limit` reapply loop, ported. Watches the live fast limit and re-applies the whole preset whenever it drifts off 35 W. `read_pm_sensors(...).fast_limit` replaces `get_fast_limit`, and a single `apply()` call replaces the per-field `set_*` calls:
-
-```python
-import sys, time
-import zenmaster
-from zenmaster import smu
-
-info = zenmaster.detect()
-
-if smu.ensure_backend() is None:
-    sys.exit("ZenMaster could not get initialized (run as root/admin)")
-
-preset = ("--fast-limit=35000 --slow-limit=22000 --slow-time=30 "
-          "--tctl-temp=97 --apu-skin-temp=50 --vrmmax-current=100000 --max-performance")
-
-print("Monitor if fast limit is not 35W")
-while True:
-    sensors = smu.read_pm_sensors(info.family)
-    limit = round(sensors.fast_limit) if sensors and sensors.fast_limit is not None else None
-    if limit != 35:
-        print("reapply limits, because old limit was {}".format(limit))
-        results, rejected = zenmaster.apply(preset, info.family)
-        for r in results:
-            if r["error"] or r["status"] != smu.SMU_OK:
-                sys.stderr.write("{:s} -> {:s}\n".format(
-                    r["arg"], r["error"] or smu.status_name(r["status"])))
-    time.sleep(3)
-```
-
-> RyzenAdj's per-field error codes (`is not supported on this family` / `… on this SMU` / `rejected by SMU`) map onto ZenMaster's per-result `error` / `status`; `apply()` already collects one result per argument, so there's no manual error table to maintain. If you only want the reapply behavior with no custom logic, the CLI does it directly: `sudo zenmaster <preset> --reapply=3`.
-
----
-
-## Full runnable example
-
-A complete script lives in [`examples/demo.py`](https://github.com/HorizonUnix/ZenMaster/blob/main/examples/demo.py) in the repo. Install with dev extras to run the tests:
-
-```bash
-pip install "zenmaster[dev]"
-pytest
+if rejected:
+    print("Warning: One or more parameters were rejected by firmware.")
 ```
