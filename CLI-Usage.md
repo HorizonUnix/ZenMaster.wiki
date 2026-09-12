@@ -319,7 +319,7 @@ Tuning arguments for AMD Ryzen 9 7950X 16-Core Processor (Raphael, AM5_V1):
     --ppt-limit=<mW>                   Platform Package Tracking power limit
     ...
 
-Version: 1.2.0 by HorizonUnix under GPL-3.0 License
+Version: 1.2.1 by HorizonUnix under GPL-3.0 License
 ```
 
 ---

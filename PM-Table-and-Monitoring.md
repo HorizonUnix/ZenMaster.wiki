@@ -17,9 +17,9 @@ Retrieving the PM table involves a three-stage mailbox sequence executed over th
 2. **Buffer Address Query (`addr_op`)**:
    The driver issues `addr_op` with an architecture-specific flag (`extra`) in `Arg0`. The SMU returns the base physical memory address where the table is staged. If `addr_64bit` is enabled, the 64-bit address is assembled from mailbox registers `Arg0` (bits [31:0]) and `Arg1` (bits [63:32]) as `(Arg1 << 32) | Arg0`. On 32-bit platforms, the physical address is read directly from `Arg0`.
 3. **Telemetry DMA Transfer Trigger (`transfer_op`)**:
-   The driver issues `transfer_op` with `extra` in `Arg0` to instruct the SMU to copy the current telemetry block from internal SRAM to the physical DRAM buffer. If the SMU reports status `0xFD` (`SMU_REJECTED_PREREQ`), the driver pauses for 10 milliseconds and retries the transfer once.
+   The driver issues `transfer_op` with `extra` in `Arg0` to instruct the SMU to copy the current telemetry block from internal SRAM to the physical DRAM buffer. If the SMU reports status `0xFD` (`SMU_REJECTED_PREREQ`), the driver uses `transfer_with_retry` with backoff delays of 0.1s and 0.5s.
 4. **Physical Memory Read**:
-   The driver maps the physical address and reads `size` bytes, where `size` is resolved from `TABLE_SIZES[ver]` or defaults to `0x1000` (4096 bytes).
+   The driver maps the physical address and reads `size` bytes, where `size` is resolved from `TABLE_SIZES[ver]` or defaults to `0x1000` (4096 bytes). On Windows, the signed PawnIO driver manages resolution, updating, and memory copying in kernel space via `ioctl_resolve_pm_table`, `ioctl_update_pm_table`, and `ioctl_read_pm_table`.
 
 ```
 +---------------+     ver_op            +---------------+

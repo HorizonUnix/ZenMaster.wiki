@@ -118,7 +118,7 @@ The Python package provides clean separation between public interfaces and low-l
 |---|---|---|---|
 | Linux | `root` (`sudo`) | Direct PCI config (`/sys/bus/pci/devices/0000:00:00.0/config`) or `ryzen_smu` sysfs | `/run/lock/access_pci.lock` (`fcntl.flock`) |
 | Windows | Administrator | Microsoft-signed PawnIO kernel driver (`\\?\GLOBALROOT\Device\PawnIO`) | `Global\Access_PCI` (Win32 Mutex) |
-| macOS (Hackintosh) | `root` (`sudo`) | DirectHW.kext (`/dev/directhw`) or kext-free IOPCIBridge (`debug=0x144`) | Process-isolated execution |
+| macOS (Hackintosh) | `root` (`sudo`) | DirectHW.kext (`/dev/directhw`) or kext-free IOPCIBridge (`debug=0x144`) | `/tmp/access_pci.lock` (`fcntl.flock`) |
 
 ---
 

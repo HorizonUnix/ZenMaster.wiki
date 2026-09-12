@@ -200,8 +200,9 @@ Under kernel lockdown, raw writes to PCI configuration space from user space are
 Windows isolates physical PCI configuration space and physical memory from user-space processes. ZenMaster interfaces with PawnIO (`\\?\GLOBALROOT\Device\PawnIO` or `\\.\PawnIO`), a signed kernel driver exposing controlled execution:
 
 1. During `init()`, ZenMaster opens a handle to PawnIO and uploads the bytecode payload `zenmaster/RyzenSMU.bin` using IOCTL `_IOCTL_LOAD` (`0xA1B22084`).
-2. Subsequent register reads and writes invoke IOCTL `_IOCTL_EXEC` (`0xA1B22104`), referencing the bytecode functions `ioctl_read_smu_register` and `ioctl_write_smu_register`.
-3. Transactions execute with elevated Administrator privileges under the protection of `Global\Access_PCI`.
+2. Subsequent register reads and writes invoke IOCTL `_IOCTL_EXEC` (`0xA1B22104`), referencing bytecode routines `ioctl_read_smu_register` and `ioctl_write_smu_register`.
+3. PM table resolution and transfers execute in kernel space via `ioctl_resolve_pm_table` and `ioctl_update_pm_table`, followed by safe kernel-to-user buffer copying via `ioctl_read_pm_table`.
+4. Transactions execute with elevated Administrator privileges under the protection of `Global\Access_PCI`.
 
 ### macOS Transports (x86 Hackintosh)
 
@@ -242,7 +243,7 @@ The separation between protocol logic in `mailbox.py` and low-level transport in
 |       Platform Transports with Cross-Process Mutex          |
 |  - Linux:   /run/lock/access_pci.lock  (NB_ADDR / NB_DATA)  |
 |  - Windows: Global\Access_PCI          (PawnIO IOCTLs)      |
-|  - macOS:   threading.Lock             (DirectHW / IOPCI)   |
+|  - macOS:   /tmp/access_pci.lock       (DirectHW / IOPCI)   |
 +-------------------------------------------------------------+
 ```
 

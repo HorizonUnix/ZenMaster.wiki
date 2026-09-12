@@ -17,7 +17,7 @@ The package consists of the following components:
 | `sensors.py` | PM table telemetry decoders: `read_sensors` for limit/value pairs and `read_core_sensors` for multi-CCD per-core telemetry (replaces legacy `table.py`; `zenmaster.table` is preserved as an alias). |
 | `linux.py` | Linux backend: direct PCI root complex host bridge config access (`NB_ADDR`/`NB_DATA`), `ryzen_smu` sysfs transport, and `/run/lock/access_pci.lock` mutex. |
 | `windows.py` | Windows backend: Microsoft-signed PawnIO kernel driver access via `DeviceIoControl` and `Global\Access_PCI` named Win32 mutex. |
-| `macos.py` | macOS backend: legacy port I/O via DirectHW.kext and kext-free IOPCIBridge diagnostic client dispatch. |
+| `macos.py` | macOS backend: legacy port I/O via DirectHW.kext, kext-free IOPCIBridge diagnostic client dispatch, and `/tmp/access_pci.lock` mutex. |
 | `iopci.py` | Apple IOPCIBridge diagnostic user-client implementation (`debug=0x144`). |
 | `iokit.py` | IOKit service matching and Mach connection helpers (legacy `iokitcore.py` is preserved as an alias). |
 | `directhw.py` | IOKit user-client interface for DirectHW.kext port I/O and physical memory mapping. |

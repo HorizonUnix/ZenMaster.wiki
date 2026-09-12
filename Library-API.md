@@ -28,7 +28,7 @@ zenmaster/
 ├── update.py          # PyPI version verification
 ├── linux.py           # Linux backend (PCI root complex, ryzen_smu, /run/lock mutex)
 ├── windows.py         # Windows backend (PawnIO driver, Global\Access_PCI mutex)
-├── macos.py           # macOS backend dispatch
+├── macos.py           # macOS backend (DirectHW / IOPCI, /tmp/access_pci.lock mutex)
 ├── iokit.py           # IOKit ctypes interface (replaces iokitcore.py)
 ├── iopci.py           # IOPCIBridge kext-free diagnostics client
 └── directhw.py        # DirectHW.kext user client interface
